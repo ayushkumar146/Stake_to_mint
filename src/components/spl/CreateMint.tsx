@@ -1,218 +1,192 @@
 // src/pages/CreateMintPage.tsx
+
 import { useState } from "react";
 import {
   Connection,
-  PublicKey,
   Keypair,
   SystemProgram,
   Transaction,
   clusterApiUrl,
-  LAMPORTS_PER_SOL,
 } from "@solana/web3.js";
+
 import {
   MINT_SIZE,
   TOKEN_PROGRAM_ID,
   createInitializeMintInstruction,
-  createAssociatedTokenAccountInstruction,
   createMintToInstruction,
   getAssociatedTokenAddress,
+  createAssociatedTokenAccountInstruction,
 } from "@solana/spl-token";
+
 import { useWallet } from "@solana/wallet-adapter-react";
 
-/*
-  CreateMintPage
-  - creates a new SPL Mint (devnet)
-  - creates the user's ATA for that mint
-  - mints `initialSupply` tokens to user's ATA
-  - shows mint address and ATA address
-
-  IMPORTANT:
-  - This example does NOT add token metadata (name/symbol/logo).
-    Token Metadata (Metaplex) is an extra step.
-  - For production you must handle secrets and authority securely.
-*/
-
-export default function CreateMint() {
+export default function CreateMintPage() {
   const wallet = useWallet();
-  const [decimals, setDecimals] = useState<number>(9); // typical default
-  const [initialSupply, setInitialSupply] = useState<number>(1000); // human units
-  const [creating, setCreating] = useState(false);
+
+  const [decimals, setDecimals] = useState(9);
+  const [initialSupply, setInitialSupply] = useState(1000);
+  const [loading, setLoading] = useState(false);
+
   const [result, setResult] = useState<{
-    mintAddress?: string;
-    ataAddress?: string;
-    message?: string;
+    mint?: string;
+    ata?: string;
+    msg?: string;
   }>({});
 
-  // devnet connection
   const connection = new Connection(clusterApiUrl("devnet"), "confirmed");
 
-  const createMintAndMintToWallet = async () => {
+  const createMint = async () => {
     if (!wallet.publicKey || !wallet.signTransaction) {
-      alert("Connect Phantom wallet first");
+      alert("Please connect Phantom wallet first!");
       return;
     }
 
-    setCreating(true);
+    setLoading(true);
     setResult({});
 
     try {
-      // 1) Generate a new Keypair for the mint account (this will be the mint address)
-      const mintKeypair = Keypair.generate();
+      //
+      // ─────────────────────────────────────────────
+      // 1️⃣ CREATE MINT ACCOUNT (Keypair needed)
+      // ─────────────────────────────────────────────
+      //
+      const mint = Keypair.generate(); // the new mint address
 
-      // 2) Build transaction to:
-      //    a) create account for mint (SystemProgram.createAccount)
-      //    b) initialize mint (createInitializeMintInstruction)
-      const rentExemption = await connection.getMinimumBalanceForRentExemption(MINT_SIZE);
+      // Rent for mint account
+      const rent = await connection.getMinimumBalanceForRentExemption(
+        MINT_SIZE
+      );
 
-      const createAccountIx = SystemProgram.createAccount({
+      const createMintIx = SystemProgram.createAccount({
         fromPubkey: wallet.publicKey,
-        newAccountPubkey: mintKeypair.publicKey,
+        newAccountPubkey: mint.publicKey,
+        lamports: rent,
         space: MINT_SIZE,
-        lamports: rentExemption,
         programId: TOKEN_PROGRAM_ID,
       });
 
-      // mint authority & freeze authority will be the connected wallet
-      const mintAuthority = wallet.publicKey;
-      const freezeAuthority = wallet.publicKey;
-
       const initMintIx = createInitializeMintInstruction(
-        mintKeypair.publicKey, // mint pubkey
-        decimals,              // decimals
-        mintAuthority,         // mint authority
-        freezeAuthority,       // freeze authority (optional)
-        TOKEN_PROGRAM_ID
+        mint.publicKey,
+        decimals,
+        wallet.publicKey, // mint authority
+        wallet.publicKey  // freeze authority
       );
 
-      const tx = new Transaction().add(createAccountIx, initMintIx);
+      let tx1 = new Transaction().add(createMintIx, initMintIx);
 
-      // recent blockhash + feePayer
-      const { blockhash } = await connection.getLatestBlockhash();
-      tx.recentBlockhash = blockhash;
-      tx.feePayer = wallet.publicKey;
+      tx1.feePayer = wallet.publicKey;
+      tx1.recentBlockhash = (await connection.getLatestBlockhash()).blockhash;
 
-      // 3) Partially sign with the new mint keypair (so the mint account creation is signed)
-      tx.partialSign(mintKeypair);
+      // Mint must sign because it is being created
+      tx1.partialSign(mint);
 
-      // 4) Let Phantom sign the transaction (fee payer & authorities)
-      const signedTx = await wallet.signTransaction(tx);
+      const signedTx1 = await wallet.signTransaction(tx1);
 
-      // 5) Send the transaction
-      const raw = signedTx.serialize();
-      const txid = await connection.sendRawTransaction(raw);
-      // confirm it (using new API)
-      await connection.confirmTransaction({
-        signature: txid,
-        ...await connection.getLatestBlockhash(),
-      });
+      const sig1 = await connection.sendRawTransaction(signedTx1.serialize());
+      await connection.confirmTransaction(sig1);
 
-      // 6) Create (or get) associated token account (ATA) for the user for this mint
+
+      //
+      // ─────────────────────────────────────────────
+      // 2️⃣ CREATE ASSOCIATED TOKEN ACCOUNT (ATA)
+      // ─────────────────────────────────────────────
+      //
       const userATA = await getAssociatedTokenAddress(
-        mintKeypair.publicKey,
+        mint.publicKey,
         wallet.publicKey
       );
 
-      // Instruction to create ATA if missing
       const createATAIx = createAssociatedTokenAccountInstruction(
-        wallet.publicKey, // payer
-        userATA,
-        wallet.publicKey, // owner of ATA
-        mintKeypair.publicKey,
-        TOKEN_PROGRAM_ID
+        wallet.publicKey,      // payer
+        userATA,               // ata address
+        wallet.publicKey,      // owner of ata
+        mint.publicKey         // mint
       );
 
-      // 7) Mint `initialSupply` tokens to the user's ATA
-      // amount must be scaled to decimals: realAmount = initialSupply * (10 ** decimals)
-      const scaledAmount = BigInt(initialSupply) * BigInt(10 ** decimals);
+      //
+      // ─────────────────────────────────────────────
+      // 3️⃣ MINT INITIAL SUPPLY
+      // ─────────────────────────────────────────────
+      //
+      const amountBN = BigInt(initialSupply) * BigInt(10 ** decimals);
 
       const mintToIx = createMintToInstruction(
-        mintKeypair.publicKey,
+        mint.publicKey,
         userATA,
-        wallet.publicKey, // mint authority
-        Number(scaledAmount), // WARNING: createMintToInstruction accepts number; for very large amounts you may need different approach
-        [],
-        TOKEN_PROGRAM_ID
+        wallet.publicKey,
+        amountBN
       );
 
-      const tx2 = new Transaction().add(createATAIx, mintToIx);
-      const { blockhash: bh2 } = await connection.getLatestBlockhash();
-      tx2.recentBlockhash = bh2;
-      tx2.feePayer = wallet.publicKey;
+      let tx2 = new Transaction().add(createATAIx, mintToIx);
 
-      // Phantom signs tx2 (mint authority & payer)
+      tx2.feePayer = wallet.publicKey;
+      tx2.recentBlockhash = (await connection.getLatestBlockhash()).blockhash;
+
       const signedTx2 = await wallet.signTransaction(tx2);
 
-      const raw2 = signedTx2.serialize();
-      const txid2 = await connection.sendRawTransaction(raw2);
-      await connection.confirmTransaction({
-        signature: txid2,
-        ...await connection.getLatestBlockhash(),
+      const sig2 = await connection.sendRawTransaction(signedTx2.serialize());
+      await connection.confirmTransaction(sig2);
+
+
+      //
+      // ─────────────────────────────────────────────
+      // SUCCESS OUTPUT
+      // ─────────────────────────────────────────────
+      //
+      setResult({
+        mint: mint.publicKey.toBase58(),
+        ata: userATA.toBase58(),
+        msg: `Mint created successfully and ${initialSupply} tokens minted!`,
       });
 
-      setResult({
-        mintAddress: mintKeypair.publicKey.toBase58(),
-        ataAddress: userATA.toBase58(),
-        message: `Minted ${initialSupply} tokens (decimals=${decimals}) to your ATA.`,
-      });
-    } catch (err) {
-      console.error("Failed to create mint:", err);
-      setResult({ message: "Failed: " + (err as Error).message });
-    } finally {
-      setCreating(false);
+    } catch (err: any) {
+      console.error("ERROR:", err);
+      setResult({ msg: err.message });
     }
+
+    setLoading(false);
   };
 
   return (
     <div style={{ padding: 20 }}>
-      <h1>Create & Mint SPL Token (Devnet)</h1>
+      <h2>Create SPL Token (Mint) – Devnet</h2>
 
-      <p>
-        <b>Important:</b> This creates a bare SPL mint (no metadata). To attach name/symbol/logo you must use the Token Metadata (Metaplex) program — that's a separate step.
-      </p>
+      <label>
+        Decimals:{" "}
+        <input
+          type="number"
+          value={decimals}
+          onChange={(e) => setDecimals(Number(e.target.value))}
+        />
+      </label>
 
-      <div style={{ marginTop: 12 }}>
-        <label>
-          Decimals:&nbsp;
-          <input
-            type="number"
-            min={0}
-            max={9}
-            value={decimals}
-            onChange={(e) => setDecimals(Number(e.target.value))}
-            style={{ width: 80 }}
-          />
-        </label>
-      </div>
+      <br />
 
-      <div style={{ marginTop: 12 }}>
-        <label>
-          Initial supply (human units):&nbsp;
-          <input
-            type="number"
-            min={1}
-            value={initialSupply}
-            onChange={(e) => setInitialSupply(Number(e.target.value))}
-            style={{ width: 120 }}
-          />
-        </label>
-      </div>
+      <label>
+        Initial Supply:{" "}
+        <input
+          type="number"
+          value={initialSupply}
+          onChange={(e) => setInitialSupply(Number(e.target.value))}
+        />
+      </label>
 
-      <div style={{ marginTop: 18 }}>
-        <button onClick={createMintAndMintToWallet} disabled={creating}>
-          {creating ? "Creating..." : "Create Mint & Mint Tokens"}
-        </button>
-      </div>
+      <br />
 
-      {result.mintAddress && (
-        <div style={{ marginTop: 18 }}>
-          <p><b>Mint Address:</b> {result.mintAddress}</p>
-          <p><b>Your ATA:</b> {result.ataAddress}</p>
-          <p>{result.message}</p>
+      <button onClick={createMint} disabled={loading}>
+        {loading ? "Creating..." : "Create Mint"}
+      </button>
+
+      {result.mint && (
+        <div style={{ marginTop: 20 }}>
+          <p><b>Mint Address:</b> {result.mint}</p>
+          <p><b>Your ATA:</b> {result.ata}</p>
+          <p>{result.msg}</p>
         </div>
       )}
 
-      {result.message && !result.mintAddress && (
-        <div style={{ marginTop: 12, color: "red" }}>{result.message}</div>
+      {!result.mint && result.msg && (
+        <p style={{ color: "red" }}>{result.msg}</p>
       )}
     </div>
   );

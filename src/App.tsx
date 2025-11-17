@@ -5,6 +5,7 @@ import UserBalance from "./components/sol/WalletBalance.tsx";
 import AirDrop from "./components/sol/AirDrop.tsx";
 import SendPage from "./components/sol/SignandSendToken.tsx";
 import CreateMint from "./components/spl/CreateMint.tsx";
+import ViewTokens from "./components/spl/ViewTokens.tsx"
 function App() {
   const [count, setCount] = useState(0)
 
@@ -17,6 +18,7 @@ function App() {
         <Link to="/airdrop" style={{ marginRight: 20 }}>Airdrop SOL</Link>
         <Link to="/send" style={{ marginRight: 20 }}>Send Tokens</Link>
         <Link to="/createmint" style={{ marginRight: 20 }}>Create Mint</Link>
+        <Link to="/view-tokens" style={{ marginRight: 20 }}>View Tokens</Link>
 
         
 
@@ -28,6 +30,8 @@ function App() {
         <Route path="/airdrop" element={<AirDrop />} />
         <Route path="/send" element={<SendPage />} />
         <Route path="/createmint" element={<CreateMint />} />
+        <Route path="/view-tokens" element={<ViewTokens />} />
+
       </Routes>
     </BrowserRouter>
   )
